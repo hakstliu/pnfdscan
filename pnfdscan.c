@@ -274,6 +274,10 @@ to_nfc(UChar utf16_input[8192],
     int32_t output_len;
 
     output_len = unorm2_normalize(nfc, utf16_input, utf16_len, utf16_output, 8192, &status);
+    if (status == U_BUFFER_OVERFLOW_ERROR) {
+        fprintf(stderr, "Normalization to NFC failed: UTF-16 output buffer too small (need %d UChars)\n", output_len);
+        return -1;
+    }
     if (U_FAILURE(status)) {
         fprintf(stderr, "Normalization to NFC failed: %s\n", u_errorName(status));
         return -1;
@@ -281,6 +285,10 @@ to_nfc(UChar utf16_input[8192],
 
     // Convert UTF-16 back to UTF-8
     u_strToUTF8(utf8_output, 8192, utf8_output_len, utf16_output, output_len, &status);
+    if (status == U_BUFFER_OVERFLOW_ERROR) {
+        fprintf(stderr, "UTF-16 to UTF-8 conversion failed: UTF-8 output buffer too small (need %d bytes)\n", *utf8_output_len);
+        return -1;
+    }
     if (U_FAILURE(status)) {
         fprintf(stderr, "UTF-16 to UTF-8 conversion failed: %s\n", u_errorName(status));
         return -1;
@@ -470,7 +478,7 @@ walker(const char *path,
         ++n_nfc;
     }
 
-    if ((rc_nfd||1) && !rc_nfc) {
+    if (rc_nfd && !rc_nfc) {
         char nfc_output[8192];
         int32_t nfc_len;
         struct stat nfc_sb;
@@ -496,7 +504,7 @@ walker(const char *path,
 
             time2str(nfc_sb.st_mtime, nfc_timebuf, sizeof(nfc_timebuf));
 
-	    if (is_newer(&nfc_sb, sp) >= 0) {
+	    if (is_newer(&nfc_sb, sp) > 0) {
                 if (f_autofix) {
                     if (f_debug)
                         printf("%s: Collision - %s %s & Keep newer NFC (%s > %s) [size: %lu vs %lu]\n",
@@ -589,16 +597,21 @@ char *
 mkunique(const char *name,
 	 const struct stat *sp) {
     char *buf;
-    size_t buflen = strlen(name)+10;
+    /* " (4294967295)" = 14 chars + NUL = 15 extra bytes needed */
+    size_t buflen = strlen(name) + 15;
     struct stat sb;
     unsigned int i = 0;
 
-    
     buf = malloc(buflen);
     if (!buf)
 	return NULL;
-    
+
     do {
+	if (i == UINT_MAX) {
+	    /* Exhausted all counter values — give up rather than wrap. */
+	    free(buf);
+	    return NULL;
+	}
 	if (S_ISDIR(sp->st_mode)) {
 	    /* aaa -> aaa (0) */
 	    snprintf(buf, buflen, "%s (%u)", name, i);
@@ -609,7 +622,6 @@ mkunique(const char *name,
 		snprintf(buf, buflen, "%s (%u)", name, i);
 	    } else {
 		/* aaa.doc -> aaa (0).doc */
-		
 		int len = cp-name;
 		snprintf(buf, buflen, "%.*s (%u)%s", len, name, i, name+len);
 	    }
@@ -707,6 +719,14 @@ run_actions(void) {
 		/* Rename NFD to a unique name to avoid collisions */
 		char *new = mkunique(ap->nfc.name, &ap->nfd.sb);
 
+		if (!new) {
+		    fprintf(stderr, "%s: Error: %s/%s: mkunique failed\n",
+			    argv0, ap->dir, ap->nfd.name);
+		    n_errors++;
+		    if (f_ignore)
+			continue;
+		    exit(1);
+		}
 		if (f_update) {
 		    if (rename(ap->nfd.name, new) < 0) {
 			fprintf(stderr, "%s: Error: %s/%s -> %s: Rename NFD: %s\n",
@@ -755,6 +775,14 @@ run_actions(void) {
 		/* Rename NFC to a unique name to avoid collisions */
 		char *new = mkunique(ap->nfc.name, &ap->nfc.sb);
 
+		if (!new) {
+		    fprintf(stderr, "%s: Error: %s/%s: mkunique failed\n",
+			    argv0, ap->dir, ap->nfc.name);
+		    n_errors++;
+		    if (f_ignore)
+			continue;
+		    exit(1);
+		}
 		if (f_update) {
 		    if (rename(ap->nfc.name, new) < 0) {
 			fprintf(stderr, "%s: Error: %s/%s -> %s: Rename NFC: %s\n",
